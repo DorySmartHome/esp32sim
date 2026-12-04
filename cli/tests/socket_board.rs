@@ -1038,3 +1038,18 @@ fn guest_reset_reaches_the_board_on_every_chip() {
     check!(esp32p4::machine_rev::<esp32p4::RevLt3>([0; 6], 16 << 20), true);
     check!(esp32s31::machine([0; 6], 2 << 20), false);
 }
+
+#[cfg(unix)]
+#[test]
+fn s3_peer_can_drive_a_pin_on_the_upper_gpio_bank() {
+    use esp_soc::BoardModel;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let (emulator, mut peer) = UnixStream::pair().unwrap();
+    writeln!(peer, "{HELLO_NOW}{{\"type\":\"gpio_in\",\"t\":0,\"pin\":45,\"level\":1}}\n{{\"type\":\"done\",\"quiet_until\":null}}").unwrap();
+    let mut board = SocketBoard::over("test".into(), Box::new(emulator), "esp32s3",
+        esp32s3::periph::CPU_HZ, TIMEOUT).unwrap();
+    board.advance_to(0);
+    assert_eq!(board.input_levels(), [(45, true)]);
+    assert!(board.error().is_none());
+}

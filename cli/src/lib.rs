@@ -347,7 +347,7 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
     if o.uart_tcp.is_some() && o.uart_tcp == o.uart1_tcp && !o.uart_tcp.as_deref().is_some_and(|a| a.ends_with(":0")) { usage_error("--uart-tcp and --uart1-tcp need different addresses"); }
     if let Some(spec) = socket_board::Endpoint::parse(&o.board) {
         if let Err(e) = spec { usage_error(&e); }
-        if o.chip != "esp32" { usage_error("--board socket:/tcp: only the classic ESP32 so far (--chip esp32)"); }
+        if !matches!(o.chip.as_str(), "esp32" | "s3" | "esp32s3") { usage_error("--board socket:/tcp: requires ESP32 or ESP32-S3"); }
     }
     if (o.ble_observe || o.ble_scan) && !o.ble_full { usage_error("BLE central/observer use requires --ble full"); }
     if o.ble_full && o.ble { usage_error("--ble full and --ble are mutually exclusive"); }
@@ -561,7 +561,15 @@ fn setup_s3(o: &Opts) -> esp32s3::Machine {
         m.bus.board = Box::new(board);
     } else {
         if !o.devices.is_empty() { usage_error("--device requires --board custom"); }
-        m.bus.board = esp32s3::board::make_board(&o.board).unwrap_or_else(|| { eprintln!("unknown board '{}' (atech14, waveshare-cam, waveshare-lcd4b, waveshare-amoled18-v2, stopwatch, none, custom)", o.board); std::process::exit(2) });
+        m.bus.board = match socket_board::Endpoint::parse(&o.board) {
+            Some(endpoint) => {
+                let endpoint = endpoint.unwrap_or_else(|e| usage_error(&e));
+                let board = socket_board::SocketBoard::connect(&endpoint, "esp32s3", esp32s3::periph::CPU_HZ)
+                    .unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+                Box::new(board.exit_on_failure())
+            }
+            None => esp32s3::board::make_board(&o.board).unwrap_or_else(|| { eprintln!("unknown board '{}' (atech14, waveshare-cam, waveshare-lcd4b, waveshare-amoled18-v2, stopwatch, none, custom)", o.board); std::process::exit(2) }),
+        };
     }
     if o.measured_te {
         assert_eq!(m.bus.board.name(), "waveshare-amoled18-v2", "--measured-te requires the AMOLED V2 board");

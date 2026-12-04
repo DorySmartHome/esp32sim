@@ -3,7 +3,7 @@
 `--board socket:PATH` (a Unix socket) or `--board tcp:HOST:PORT` replaces the board with a
 `BoardModel` that forwards its calls to another process: a modem model, a GNSS source, a
 recording, a test harness in any language. The emulator connects to the socket, so the peer
-listens first. Classic ESP32 only for now (`--chip esp32`); it carries the UARTs and GPIO. Design:
+listens first. Use `--chip esp32` for UART and GPIO, or `--chip s3` for GPIO. Design:
 [issue #325](https://github.com/mikroverk/esp32sim/issues/325).
 
 ```sh

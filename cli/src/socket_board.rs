@@ -200,7 +200,7 @@ pub struct SocketBoard {
 
 /// GPIOs of `chip`: IDF v5.5.5 (as v4.4) components/soc/esp32/include/soc/soc_caps.h
 /// SOC_GPIO_PIN_COUNT 40 for the classic ESP32; 64, what a pin mask holds, for a chip not listed.
-fn gpio_count(chip: &str) -> u8 { match chip { "esp32" => 40, _ => 64 } }
+fn gpio_count(chip: &str) -> u8 { match chip { "esp32" => 40, "esp32s3" => 49, _ => 64 } }
 
 /// The first cycle at or after `ns`, and the time of a cycle, at `hz` bus cycles per second.
 fn cycle_of_ns(ns: u64, hz: u64) -> VirtualCycle { (ns as u128 * hz as u128).div_ceil(1_000_000_000).min(u64::MAX as u128) as u64 }
