@@ -171,6 +171,7 @@ impl esp_soc::SocBus for SocBus {
         self.cancel_spi2_timing();
         let cause = self.periph.rtc.reset_cause;
         let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
+        self.periph.wdev.retain_entropy_from(&mut old.wdev);
         let sd_base = old.sd_cycle_base + old.clock_cycles();
         let p = &mut self.periph;
         // The host AP and network survive a guest reboot; only the MAC and relay queues reset.

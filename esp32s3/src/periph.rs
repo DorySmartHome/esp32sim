@@ -178,13 +178,26 @@ impl Extmem {
 }
 
 // ------------------------------------------------------------------ WDEV (radio) block: only the hardware RNG register matters to us
-pub struct Wdev { state: u64, ram: RegRam }
+pub struct Wdev { state: u64, ram: RegRam, entropy: Option<std::io::BufReader<std::fs::File>> }
 impl Default for Wdev { fn default() -> Self { Self::new() } }
 
 impl Wdev {
-    pub fn new() -> Self { Wdev { state: 0x9E37_79B9_7F4A_7C15, ram: RegRam::new() } }
+    pub fn new() -> Self {
+        Self { state: 0x9E37_79B9_7F4A_7C15, ram: RegRam::new(), entropy: None }
+    }
+    pub fn retain_entropy_from(&mut self, previous: &mut Self) {
+        self.entropy = previous.entropy.take();
+    }
+    pub fn use_entropy(&mut self, source: std::fs::File) {
+        self.entropy = Some(std::io::BufReader::new(source));
+    }
     pub fn read(&mut self, off: u32) -> u32 {
         match off {
+            0x7c if self.entropy.is_some() => {
+                let mut bytes = [0; 4];
+                std::io::Read::read_exact(self.entropy.as_mut().unwrap(), &mut bytes).expect("read lab entropy");
+                u32::from_le_bytes(bytes)
+            }
             0x7c => { let mut x = self.state; x ^= x << 13; x ^= x >> 7; x ^= x << 17; self.state = x; (x >> 16) as u32 }   // WDEV_RND_REG (xorshift64)
             _ => self.ram.read(off),
         }

@@ -49,6 +49,7 @@ pub struct SocBus {
     pub rtc_fast: Vec<u8>,
     pub rtc_slow: Vec<u8>,
     pub flash: Vec<u8>,
+    flash_backing: Option<std::fs::File>,
     pub psram: Vec<u8>,
     pub mmu: [u32; MMU_ENTRIES],
     pub periph: Peripherals,
@@ -183,8 +184,13 @@ impl SocBus {
     pub(crate) fn cancel_spi2_timing(&mut self) { self.spi2_scheduled = None; self.spi2_pins = None; self.spi3_pins = None; }
 
     pub fn new(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self { Self::with_sizes(flash_size, psram_size, mac) }
+    pub fn persist_flash_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        self.flash_backing = Some(std::fs::OpenOptions::new().write(true).open(path)?);
+        Ok(())
+    }
     pub fn with_sizes(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self {
         let bus_uninit = SocBus {
+            flash_backing: None,
             ble: Default::default(),
             sram: vec![0; SRAM_SIZE], irom: vec![0; (IROM_MASK_HIGH - IROM_MASK_LOW) as usize], drom: vec![0; (DROM_MASK_HIGH - DROM_MASK_LOW) as usize],
             rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], psram: vec![0; psram_size],
@@ -619,7 +625,23 @@ impl SocBus {
         if self.periph.spi_exec {
             self.periph.spi_exec = false;
             self.periph.spi1.execute(&mut self.flash, &mut self.psram);
-            for (m, off, len) in std::mem::take(&mut self.periph.spi1.dirty) { self.note_written(match m { crate::periph::DirtyMem::Flash => SRC_FLASH, crate::periph::DirtyMem::Psram => SRC_PSRAM }, off, len); }
+            for (memory, off, len) in std::mem::take(&mut self.periph.spi1.dirty) {
+                let source = match memory {
+                    crate::periph::DirtyMem::Flash => {
+                        if let Some(file) = &mut self.flash_backing {
+                            use std::io::{Seek, SeekFrom, Write};
+                            let end = off.saturating_add(len).min(self.flash.len());
+                            if off < end {
+                                file.seek(SeekFrom::Start(off as u64)).expect("seek scenario flash");
+                                file.write_all(&self.flash[off..end]).expect("persist scenario flash");
+                            }
+                        }
+                        SRC_FLASH
+                    }
+                    crate::periph::DirtyMem::Psram => SRC_PSRAM,
+                };
+                self.note_written(source, off, len);
+            }
         }
     }
 

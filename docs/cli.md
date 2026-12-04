@@ -496,3 +496,9 @@ Invalid samples leave queue and time intact. Push between emulator runs at the
 bus's current cycle count. Conversion uses `AnalogInputs.cpu_hz`. Buffers retain
 two seconds, drop oldest samples on overflow, and hold the last value on
 underrun. Both forms preserve main's completed-conversion observation counters.
+
+For an ESP32-S3, `--persist-flash --flash-image COPY` writes guest modifications back to the
+supplied file as SPI writes complete. Use a disposable copy if the original image is needed.
+`--host-entropy` sources the emulated RNG register from the host on Unix. Omitting it keeps
+the reproducible default. With `--command-stdin`, real-time pacing also accepts lines prefixed
+with `ble `, `serial `, or `uart0 ` to send BLE peer commands or newline-terminated guest input.

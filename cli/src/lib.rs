@@ -167,7 +167,7 @@ pub struct Opts {
     pub approximate_cache: bool,
     pub chip: String,
     pub rom: Option<PathBuf>, pub bootloader: Option<String>, pub ptable: Option<String>, pub app: Option<String>, pub elfs: Vec<String>,
-    pub flash_image: Option<String>, pub flash_at: Vec<String>, pub boot: Option<String>, pub flash_mb: Option<usize>, pub psram_mb: Option<usize>,
+    pub flash_image: Option<String>, pub persist_flash: bool, pub host_entropy: bool, pub flash_at: Vec<String>, pub boot: Option<String>, pub flash_mb: Option<usize>, pub psram_mb: Option<usize>,
     /// `--flash-octal`: an octal SPI flash (ESP32-S3-WROOM-2)
     pub flash_octal: bool,
     pub mac: Option<[u8; 6]>, pub strap: Option<u32>, pub reset_cause: Option<u32>, pub efuse_regs: Option<String>, pub regs_init: Option<String>,
@@ -222,6 +222,8 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
             "--ptable" => o.ptable = Some(next()),
             "--app" => o.app = Some(next()),
             "--elf" => o.elfs.push(next()),
+            "--persist-flash" => o.persist_flash = true,
+            "--host-entropy" => o.host_entropy = true,
             "--flash-image" => o.flash_image = Some(next()),
             "--flash-at" => o.flash_at.push(next()),
             "--boot" => o.boot = Some(next()),
@@ -348,6 +350,9 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
     if o.inject_ons.len() > o.injects.len() { usage_error("each --inject-on needs an --inject: they pair up in the order given"); }
     if !o.inject_ons.is_empty() && o.script.is_some() { usage_error("--inject-on with --script: the waits would hold the script back; put them in the script (waituart0, uart0)"); }
     if o.uart_tcp.is_some() && o.uart_tcp == o.uart1_tcp && !o.uart_tcp.as_deref().is_some_and(|a| a.ends_with(":0")) { usage_error("--uart-tcp and --uart1-tcp need different addresses"); }
+    if (o.host_entropy || o.persist_flash) && !matches!(o.chip.as_str(), "s3" | "esp32s3") {
+        usage_error("--persist-flash and --host-entropy require ESP32-S3");
+    }
     if let Some(spec) = socket_board::Endpoint::parse(&o.board) {
         if let Err(e) = spec { usage_error(&e); }
         if !matches!(o.chip.as_str(), "esp32" | "s3" | "esp32s3") { usage_error("--board socket:/tcp: requires ESP32 or ESP32-S3"); }
@@ -555,6 +560,14 @@ fn setup_s3(o: &Opts) -> esp32s3::Machine {
         if invalid { usage_error(message); }
     }
     let mut m = esp32s3::machine(o.mac.unwrap_or([0x44, 0x1b, 0xf6, 0x75, 0xdc, 0xe0]));
+    if o.persist_flash {
+        let path = o.flash_image.as_deref().unwrap_or_else(|| usage_error("--persist-flash requires --flash-image"));
+        m.bus.persist_flash_to(std::path::Path::new(path)).unwrap_or_else(|e| usage_error(&format!("flash backing: {e}")));
+    }
+    if o.host_entropy {
+        let file = std::fs::File::open("/dev/urandom").unwrap_or_else(|e| usage_error(&format!("host entropy: {e}")));
+        m.bus.periph.wdev.use_entropy(file);
+    }
     if o.board == "custom" {
         let specs: Vec<DeviceSpec> = o.devices.iter().map(|s| DeviceSpec::parse(s).unwrap_or_else(|e| usage_error(&e))).collect();
         if specs.is_empty() { usage_error("--board custom needs at least one --device SPEC (e.g. 0:0x76:bmp280, 8:12:ws2812)"); }
