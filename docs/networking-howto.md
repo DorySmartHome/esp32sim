@@ -136,3 +136,9 @@ has been tried is one station on one open or WPA2 network; `examples/c6-wifi-sta
 - **One station**, no roaming, no power save, no 802.11n rates, no WPA3/SAE or PMF.
 - **Traffic is not really encrypted** over the air — frames are plaintext framed as CCMP, which is
   what firmware sees anyway, but a capture of the emulated air is not a realistic WPA2 capture.
+
+On Unix, `--net nat,relay=/path/to/socket` delegates host networking to a listening process.
+It carries the standard QueueTransport outbound records, including their four-byte alignment.
+For replies send four little-endian u32 values (event kind, flow id, argument, payload length)
+followed by the payload without padding. Event kinds are the same as the browser network ABI.
+The peer owns destination policy, DNS and flow lifecycle. Host port forwards are unavailable in this mode.

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 pub mod cooja;
 pub mod socket_board;
+#[cfg(unix)]
+mod network_peer;
 /// The P4 and its ESP32-C6 co-processor in lock-step (`esp32p4::coproc`), as the CLI's `--coproc` runs them.
 pub use esp32p4::coproc as cosim;
 mod camera;
@@ -651,8 +653,10 @@ fn fault_label(f: &cosim::Fault) -> String {
 fn wifi_config(specs: &[String], net: &str, net_log: bool, hostfwd: &[String]) -> (Vec<esp_soc::wifi::ApConfig>, Option<esp_soc::nat::Nat>) {
     let mut cfgs = esp_soc::wifi::ApConfig::parse_all(specs).unwrap_or_else(|e| { eprintln!("--wifi: {e}"); std::process::exit(2) });
     let (mode, opts) = net.split_once(',').unwrap_or((net, ""));
+    let mut relay = None;
     for kv in opts.split(',').filter(|kv| !kv.is_empty()) {
         match kv.split_once('=') {
+            Some(("relay", path)) if !path.is_empty() => relay = Some(path),
             Some(("epoch", v)) => cfgs[0].epoch_s = Some(esp_soc::net::parse_epoch(v).unwrap_or_else(|e| usage_error(&format!("--net: {e}")))),
             _ => usage_error(&format!("--net: unknown option {kv:?} (epoch=UNIX_SECONDS)")),
         }
@@ -662,7 +666,14 @@ fn wifi_config(specs: &[String], net: &str, net_log: bool, hostfwd: &[String]) -
         eprintln!("[emu] virtual AP '{}' bssid {} channel {} ({})", cfg.ssid, esp_soc::wifi::mac_str(&cfg.bssid), cfg.channel, if cfg.psk.is_some() { "WPA2-PSK" } else { "open" });
     }
     // `--hostfwd` listens on the host sockets, so the NAT takes a `StdTransport` that already listens.
+    if relay.is_some() && (!nat || !hostfwd.is_empty()) { usage_error("a NAT relay requires nat and cannot use --hostfwd"); }
     let nat = nat.then(|| {
+        if let Some(path) = relay {
+            #[cfg(unix)]
+            return network_peer::attach(path, net_log).unwrap_or_else(|e| usage_error(&format!("NAT relay: {e}")));
+            #[cfg(not(unix))]
+            usage_error(&format!("NAT relay {path} requires a Unix socket"));
+        }
         let transport = esp_soc::nat::StdTransport::new();
         let r = esp_soc::nat::NatTransport::resolver(&transport);
         eprintln!("[emu] NAT to the host network enabled (DNS via {}.{}.{}.{})", r[0], r[1], r[2], r[3]);
