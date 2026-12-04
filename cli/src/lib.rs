@@ -566,7 +566,7 @@ fn setup_s3(o: &Opts) -> esp32s3::Machine {
                 let endpoint = endpoint.unwrap_or_else(|e| usage_error(&e));
                 let board = socket_board::SocketBoard::connect(&endpoint, "esp32s3", esp32s3::periph::CPU_HZ)
                     .unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
-                Box::new(board.exit_on_failure())
+                Box::new(socket_board::PeripheralBoard::new(board.exit_on_failure()))
             }
             None => esp32s3::board::make_board(&o.board).unwrap_or_else(|| { eprintln!("unknown board '{}' (atech14, waveshare-cam, waveshare-lcd4b, waveshare-amoled18-v2, stopwatch, none, custom)", o.board); std::process::exit(2) }),
         };

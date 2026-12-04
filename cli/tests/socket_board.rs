@@ -1053,3 +1053,27 @@ fn s3_peer_can_drive_a_pin_on_the_upper_gpio_bank() {
     assert_eq!(board.input_levels(), [(45, true)]);
     assert!(board.error().is_none());
 }
+
+#[test]
+#[cfg(unix)]
+fn external_spi_and_i2c_exchange_guest_bytes() {
+    use esp_soc::BoardModel;
+    use esp32sim::socket_board::PeripheralBoard;
+    let (socket, _peer) = scripted(concat!(
+        "{\"type\":\"hello\",\"version\":1,\"quiet_until\":null,\"latency\":null,\"spi\":[2],\"i2c\":[{\"bus\":0,\"address\":24}]}\n",
+        "{\"type\":\"spi_result\",\"rx\":\"1234\"}\n",
+        "{\"type\":\"i2c_result\",\"ack\":true}\n",
+        "{\"type\":\"i2c_result\",\"ack\":false}\n",
+        "{\"type\":\"i2c_result\",\"value\":42}\n",
+        "{\"type\":\"i2c_result\"}\n",
+    ), TIMEOUT);
+    let mut board = PeripheralBoard::new(socket);
+    assert_eq!(board.spi_transfer(1, &[1], 2), [255, 255]);
+    assert_eq!(board.spi_transfer(2, &[1], 2), [0x12, 0x34]);
+    let (bus, address, mut device) = board.i2c_devices().pop().unwrap();
+    assert_eq!((bus, address), (0, 24));
+    assert!(device.start(false));
+    assert!(!device.write(123));
+    assert_eq!(device.read(), 42);
+    device.stop();
+}

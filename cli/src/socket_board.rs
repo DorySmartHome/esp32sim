@@ -133,6 +133,8 @@ impl RxRun {
 struct GpioEvent { due: VirtualCycle, seq: u64, pin: u8, level: Option<bool> }
 
 pub struct SocketBoard {
+    spi_hosts: Vec<u8>,
+    i2c_addresses: Vec<(u8, u8)>,
     /// The endpoint as given, which every error names.
     peer: String,
     /// What the peer's `hello` called itself.
@@ -249,6 +251,7 @@ impl SocketBoard {
         conn.set_timeouts(Some(timeout), Some(timeout)).map_err(setup)?;
         let output = BufWriter::new(conn.try_clone_conn().map_err(setup)?);
         let mut b = SocketBoard {
+            spi_hosts: Vec::new(), i2c_addresses: Vec::new(),
             peer, name: String::new(), input: conn, pending: Vec::new(), scanned: 0, output, timeout, warned_busy: false, hz: hz.max(1), now: 0,
             quiet_until: None, quiet_promise: None, latency: None, unanswered: None, uarts: u32::MAX, pins: gpio_count(chip), tx: None,
             rx: (0..64).map(|_| VecDeque::new()).collect(), rx_pins: 0, rx_next: None, rx_seq: 0, rx_held: 0, line_max: LINE_MAX, rx_max: RX_QUEUE_MAX, last_sync: None, warned_late: false,
@@ -293,7 +296,34 @@ impl SocketBoard {
             let pins = pins.as_arr().ok_or("gpio: expected an array of GPIO numbers")?;
             for p in pins { match p { Json::Int(n) if (0..i64::from(self.pins)).contains(n) => self.gpio_watch |= 1 << n, v => return Err(format!("gpio: bad GPIO {v:?} (this chip has {})", self.pins)) } }
         }
+        if let Some(hosts) = msg.get("spi") {
+            for host in hosts.as_arr().ok_or("spi: expected array")? {
+                let number = host.as_i64().filter(|n| (0..=3).contains(n)).ok_or("invalid SPI host")?;
+                self.spi_hosts.push(number as u8);
+            }
+        }
+        if let Some(devices) = msg.get("i2c") {
+            for device in devices.as_arr().ok_or("i2c: expected array")? {
+                let bus = device.i64_or("bus", -1);
+                let address = device.i64_or("address", -1);
+                if !(0..=1).contains(&bus) || !(0..128).contains(&address) {
+                    return Err("invalid I2C bus or address".into());
+                }
+                let location = (bus as u8, address as u8);
+                if self.i2c_addresses.contains(&location) { return Err("duplicate I2C address".into()); }
+                self.i2c_addresses.push(location);
+            }
+        }
         Ok(())
+    }
+
+    fn exchange(&mut self, request: &str, response: &str) -> Result<Json, String> {
+        self.flush_tx()?;
+        self.send(request)?;
+        self.flush()?;
+        let reply = self.read_msg(response, Instant::now() + self.timeout)?;
+        if reply.str_or("type", "") != response { return Err(format!("expected {response}")); }
+        Ok(reply)
     }
 
     fn write_error(&self, e: std::io::Error) -> String {
@@ -640,6 +670,9 @@ impl BoardModel for SocketBoard {
 }
 
 /// Tell the peer the run is over (best effort: it may be gone already).
+mod synchronous;
+pub use synchronous::PeripheralBoard;
+
 impl Drop for SocketBoard {
     fn drop(&mut self) {
         if self.failed.is_some() { return; }

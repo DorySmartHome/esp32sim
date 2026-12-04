@@ -186,3 +186,13 @@ keep driving it. Source: IDF v5.5.5 (as v4.4) `components/soc/esp32/include/soc/
 - SPI and I2C. An I2C read needs its answer at once, so forwarding it costs a round trip per byte.
 - Real devices on the far end with `--realtime`: stamping wall time as emulated time needs its own
   design.
+
+### ESP32-S3 synchronous transfers
+
+An S3 peer can include `"spi":[2]` and `"i2c":[{"bus":0,"address":24}]` in its hello.
+Each guest transfer blocks for one reply. A `spi` request carries the host, guest time
+in nanoseconds, hexadecimal `tx` and `rx_len`; return `spi_result` with exactly that
+many bytes as hexadecimal `rx`. I2C requests carry the bus, address, guest time,
+`op` and `value`. For `start`, value is 1 for a read and 0 for a write. Reply with
+`i2c_result` and a boolean `ack` for start/write, a byte `value` for read, and just
+the message type for stop. Timed GPIO inputs are still sent during sync.
