@@ -189,7 +189,7 @@ pub struct Opts {
     pub exit_on: Option<String>, pub timeout: Option<std::time::Duration>, pub injects: Vec<String>, pub inject_ons: Vec<String>,
     /// `--uart-tcp HOST:PORT`, `--uart1-tcp HOST:PORT`: UART0 / UART1 bytes over a TCP socket (esptool's `socket://`)
     pub uart_tcp: Option<String>, pub uart1_tcp: Option<String>,
-    pub console: Option<String>, pub console_prefix: bool, pub realtime: bool, pub web_port: Option<u16>, pub web_dir: Option<String>, pub no_reboot: bool,
+    pub console: Option<String>, pub console_prefix: bool, pub realtime: bool, pub command_stdin: bool, pub web_port: Option<u16>, pub web_dir: Option<String>, pub no_reboot: bool,
     pub i2s_tone: Vec<String>,
     pub mic_wav: Vec<String>,
     pub wav: Option<String>, pub tft_png: Option<String>, pub gram_png: Option<String>, pub dump: bool,
@@ -271,6 +271,7 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
             "--console" => o.console = Some(next()),
             "--console-prefix" => o.console_prefix = true,
             "--realtime" => o.realtime = true,
+            "--command-stdin" => o.command_stdin = true,
             "--web" => o.web_port = Some(next().parse().expect("port")),
             "--web-dir" => o.web_dir = Some(next()),
             "--pcap" => o.pcap = Some(next()),
@@ -1127,6 +1128,17 @@ fn prepare<S: Soc>(m: &mut Machine<S>, o: &Opts) -> String {
             let result = reader.and_then(|reader| camera::read_frames(reader, width, height, |frame| *input.lock().unwrap() = Some(frame)));
             if let Err(e) = result { eprintln!("[emu] camera stream: {e}"); }
         });
+        m.rt.enabled = true;
+    }
+    if o.command_stdin {
+        use std::io::BufRead;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(32);
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if sender.send(line).is_err() { break; }
+            }
+        });
+        m.command_input = Some(receiver);
         m.rt.enabled = true;
     }
     if o.realtime { m.rt.enabled = true; }

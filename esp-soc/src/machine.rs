@@ -138,6 +138,7 @@ pub struct Machine<S: Soc> {
     button_reset: bool,
     ws: WebState,
     pub rt: Realtime,
+    pub command_input: Option<std::sync::mpsc::Receiver<String>>,
     debug_rom: bool,
     cost: Option<Box<dyn CostModel>>,
     model_accesses: Vec<MemoryAccess>,
@@ -195,6 +196,7 @@ impl<S: Soc> Machine<S> {
             script: Script { events: Vec::new(), pos: 0, log: true, knob_next: 0, uart0_seen: Vec::new(), wait_mark: None }, max_cycles: u64::MAX,
             console: Console { all: Vec::new(), usb: Vec::new(), uart0: Vec::new(), mask: 3, prefix: false, capture: false },
             camera_input: None, net_tap: None, web: None, host: HostIo::default(), ws: WebState { last_push_cycles: 0, push_interval: 0, audio_sent: 0, ring_updates: 0, grid_updates: Vec::new(), px_pending: 0, px_sent: 0, px_deferred: false, px_sent_extra: Vec::new(), panels_announced: 0, cam_pushed: u64::MAX, cam_sent: false },
+            command_input: None,
             rt: Realtime { enabled: false, wall_start: None, last_check: 0, behind: 0.0, resyncs: 0, speed: None, speed_mark: None, log: false, log_last: None, log_insns: (0, 0) },
             debug_rom: false, cost: None, model_accesses: Vec::new(), approximate_jit_timing: None, approximate_jit_frontiers: false, model_ready_at: vec![0; S::CORES], model_stop: None, model_attach_error: None,
         }
@@ -1166,6 +1168,19 @@ impl<S: Soc> Machine<S> {
     #[cold]
     #[inline(never)]
     fn rt_pace(&mut self) {
+        if let Some(input) = &self.command_input {
+            for line in input.try_iter().take(32) {
+                if let Some(command) = line.strip_prefix("ble ") {
+                    if let Err(error) = self.bus.ble_command(command) { eprintln!("[ble] {error}"); }
+                } else if let Some(line) = line.strip_prefix("uart0 ") {
+                    self.bus.uart_input(0, format!("{line}\n").as_bytes());
+                } else if let Some(line) = line.strip_prefix("serial ") {
+                    self.bus.serial_input(format!("{line}\n").as_bytes());
+                } else {
+                    eprintln!("[stdin] expected ble, uart0 or serial");
+                }
+            }
+        }
         self.poll_camera_input();
         if !self.host.uart_tcp.is_empty() { self.poll_uart_tcp(); }
         {
