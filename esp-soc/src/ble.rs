@@ -55,6 +55,7 @@ pub enum LinkError {
     L2capLength,
 }
 pub enum LinkAction {
+    Disconnect,
     Connect,
     Advertisement(Vec<u8>, bool),
     Data(u16, Vec<u8>),
@@ -123,12 +124,15 @@ impl Controller {
     fn status(&mut self, op: u16, status: u8) { self.event(0x0f, &[status, 1, op as u8, (op >> 8) as u8]); }
     fn l2cap(&mut self, cid: u16, pdu: &[u8]) {
         let len = pdu.len() as u16;
-        let mut p = vec![2, HANDLE as u8, 0x20];
-        p.extend_from_slice(&(len + 4).to_le_bytes());
-        p.extend_from_slice(&len.to_le_bytes());
-        p.extend_from_slice(&cid.to_le_bytes());
-        p.extend_from_slice(pdu);
-        self.packets.push_back(p);
+        let mut data = len.to_le_bytes().to_vec();
+        data.extend_from_slice(&cid.to_le_bytes());
+        data.extend_from_slice(pdu);
+        for (i, chunk) in data.chunks(240).enumerate() {
+            let mut p = vec![2, HANDLE as u8, if i == 0 { 0x20 } else { 0x10 }];
+            p.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+            p.extend_from_slice(chunk);
+            self.packets.push_back(p);
+        }
     }
     fn connect(&mut self, guest_central: bool) {
         self.connected = true;
@@ -507,6 +511,12 @@ impl HciController for Controller {
             let action = self.link.borrow_mut().to_controller.pop_front();
             let Some(action) = action else { break };
             match action {
+                LinkAction::Disconnect if self.connected => {
+                    self.event(5, &[0, HANDLE as u8, 0, 0x13]);
+                    self.connected = false;
+                    self.fragments.clear();
+                    self.emit(LinkEvent::Disconnected);
+                }
                 LinkAction::Connect if self.advertising && !self.connected => self.connect(false),
                 LinkAction::Advertisement(data, active) => {
                     let mut e = vec![2, 1, 0, 0];

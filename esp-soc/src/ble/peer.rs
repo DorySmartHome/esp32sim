@@ -126,6 +126,7 @@ fn uuid(b: &[u8]) -> String {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Request {
+    ExchangeMtu,
     Services,
     Characteristics,
     Descriptors,
@@ -166,8 +167,8 @@ impl std::str::FromStr for Command {
             "subscribe" => Self::Write(handle, vec![1, 0]),
             _ => {
                 let value = parts[2];
-                let bytes = crate::web::hex_decode(value).filter(|b| b.len() <= 20)
-                    .ok_or("BLE write requires at most 20 bytes of hexadecimal data")?;
+                let bytes = crate::web::hex_decode(value).filter(|b| b.len() <= 512)
+                    .ok_or("BLE write requires at most 512 bytes of hexadecimal data")?;
                 Self::Write(handle, bytes)
             }
         })
@@ -245,6 +246,7 @@ pub struct Peer {
     connecting: bool,
     guest_central: bool,
     pending: Option<Request>,
+    att_mtu: u16,
     discovery_start: u16,
     value: Vec<u8>,
     /// The devices around (`set_nearby`), and the guest's scan, active or passive, while it runs.
@@ -262,6 +264,7 @@ impl Peer {
             connecting: false,
             guest_central: false,
             pending: None,
+            att_mtu: 23,
             discovery_start: 1,
             value: vec![100],
             nearby: Vec::new(),
@@ -288,7 +291,7 @@ impl Peer {
     }
     pub fn command(&mut self, command: &str) -> Result<(), String> {
         let command = command.parse()?;
-        if matches!(command, Command::CentralStop | Command::Disconnect | Command::ReadUuid(..)) { return Err("central-stop/disconnect/read-uuid requires full BLE".into()) }
+        if matches!(command, Command::CentralStop | Command::ReadUuid(..)) { return Err("central-stop/read-uuid requires full BLE".into()) }
         self.commands.push_back(command);
         self.run_commands();
         Ok(())
@@ -306,13 +309,18 @@ impl Peer {
             }
             if !self.connected || self.guest_central { break; }
             match self.commands.pop_front().unwrap() {
-                Command::Connect | Command::CentralStop | Command::Disconnect | Command::ReadUuid(..) => unreachable!(),
+                Command::Disconnect => self.link.borrow_mut().to_controller.push_back(LinkAction::Disconnect),
+                Command::Connect | Command::CentralStop | Command::ReadUuid(..) => unreachable!(),
                 Command::Discover => self.discover(Request::Services, 1),
                 Command::Read(handle) => {
                     self.pending = Some(Request::Read(handle));
                     self.att(&att_read(handle));
                 }
                 Command::Write(handle, value) => {
+                    if value.len() + 3 > usize::from(self.att_mtu) {
+                        self.log.push(format!("ATT error write handle=0x{handle:04x} exceeds negotiated MTU {}", self.att_mtu));
+                        continue;
+                    }
                     self.pending = Some(Request::Write(handle));
                     let mut p = vec![0x12, handle as u8, (handle >> 8) as u8];
                     p.extend(value);
@@ -345,6 +353,8 @@ impl Peer {
                     self.connected = true;
                     self.advertising = false;
                     self.guest_central = central;
+                    self.att_mtu = 23;
+                    if !central { self.pending = Some(Request::ExchangeMtu); self.att(&[2,5,2]); }
                     self.log.push(format!(
                         "connected handle=0x{HANDLE:04x} guest={}",
                         if central { "central" } else { "peripheral" }
@@ -406,7 +416,8 @@ impl Peer {
             return;
         }
         if p[0] == 2 && p.len() == 3 {
-            self.att(&[3, 23, 0]);
+            self.att_mtu = word(&p[1..]).clamp(23, 517);
+            self.att(&[3, 5, 2]);
             return;
         }
         if p[0] == 0x1b || p[0] == 0x1d {
@@ -443,6 +454,10 @@ impl Peer {
             return;
         }
         match kind {
+            Request::ExchangeMtu if p[0] == 3 && p.len() == 3 => {
+                self.att_mtu = word(&p[1..]).clamp(23, 517);
+                self.log.push(format!("MTU response {}", self.att_mtu));
+            }
             Request::Read(handle) if p[0] == 0x0b => self.log.push(format!(
                 "read handle=0x{handle:04x} value={} text={:?}",
                 hex(&p[1..]),
@@ -622,12 +637,36 @@ mod tests {
     fn connect(c: &mut Session) {
         cmd(c, 0x200a, &[1]);
         c.command("connect").unwrap();
+        let packets: Vec<_> = std::iter::from_fn(|| c.pop_packet()).collect();
+        assert_eq!(&packets.last().unwrap()[9..], &[2, 5, 2]);
+        acl(c, &[3, 23, 0]);
         while c.pop_packet().is_some() {}
+    }
+    #[test]
+    fn write_respects_the_peer_mtu_and_fragments_a_large_value() {
+        let mut c = Session::default();
+        connect(&mut c);
+        let write = format!("write 3 {}", "42".repeat(261));
+        c.command(&write).unwrap();
+        assert!(c.pop_packet().is_none());
+        assert!(c.drain_log().iter().any(|line| line.contains("exceeds negotiated MTU 23")));
+        acl(&mut c, &[2, 5, 2]);
+        while c.pop_packet().is_some() {}
+        c.command(&write).unwrap();
+        let first = c.pop_packet().unwrap();
+        let continuation = c.pop_packet().unwrap();
+        assert_eq!(first[0], 2);
+        assert_eq!(continuation[2] >> 4, 1);
+        let pdu: Vec<_> = first[9..].iter().chain(&continuation[5..]).copied().collect();
+        assert_eq!(&pdu[..3], &[0x12, 3, 0]);
+        assert_eq!(pdu[3..], [0x42; 261]);
+        acl(&mut c, &[0x13]);
+        assert!(c.peer.pending.is_none());
     }
     #[test]
     fn full_controller_commands_do_not_queue_in_hci_mode() {
         let mut session = Session::default();
-        for command in ["central-stop", "disconnect", "read-uuid 4fafc201-1fb5-459e-8fcc-c5c9c331914b beb5483e-36e1-4688-b7f5-ea07361b26a8"] {
+        for command in ["central-stop", "read-uuid 4fafc201-1fb5-459e-8fcc-c5c9c331914b beb5483e-36e1-4688-b7f5-ea07361b26a8"] {
             assert!(session.command(command).unwrap_err().contains("requires full BLE"));
             assert_eq!(session.pending_commands(), 0);
         }
@@ -638,7 +677,8 @@ mod tests {
         assert_eq!(crate::web::hex_decode("00aAFF"), Some(vec![0,170,255]));
         for bad in ["0", "0g", "é0"] { assert_eq!(crate::web::hex_decode(bad), None); }
         assert_eq!("write 1 00aAFF".parse::<Command>().unwrap(), Command::Write(1, vec![0,170,255]));
-        for bad in ["write 1 0", "write 1 zz", "write 1 é0", "write 1 000000000000000000000000000000000000000000"] { assert!(bad.parse::<Command>().is_err()); }
+        for bad in ["write 1 0", "write 1 zz", "write 1 é0"] { assert!(bad.parse::<Command>().is_err()); }
+        assert!(format!("write 1 {}", "00".repeat(513)).parse::<Command>().is_err());
         assert_eq!(read_by_type(0x1234, 0x5678), [8,0x34,0x12,0x78,0x56,3,0x28]);
     }
 
@@ -692,7 +732,11 @@ mod tests {
                 if cycles >= 100 {
                     let mut link = self.link.borrow_mut();
                     while let Some(action) = link.to_controller.pop_front() {
-                        if matches!(action, LinkAction::Connect) { link.to_peer.push_back(LinkEvent::Connected(false)); }
+                        match action {
+                            LinkAction::Connect => link.to_peer.push_back(LinkEvent::Connected(false)),
+                            LinkAction::Data(4, p) if p == [2, 5, 2] => link.to_peer.push_back(LinkEvent::Data(4, vec![3, 23, 0])),
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -833,6 +877,9 @@ mod tests {
         cmd(&mut c, 0x200a, &[1]);
         c.pop_packet(); // command complete
         assert_eq!(c.pop_packet().unwrap()[1], 0x3e);
+        assert_eq!(&c.pop_packet().unwrap()[9..], &[2, 5, 2]);
+        acl(&mut c, &[3, 23, 0]);
+        c.pop_packet(); // ACL credit
         assert_eq!(&c.pop_packet().unwrap()[9..], &[0x0a, 3, 0]);
         assert!(c.pop_packet().is_none());
         acl(&mut c, &[0x0b, 100]);
@@ -871,6 +918,7 @@ mod tests {
                     let Some(action) = action else { break };
                     let event = match action {
                         LinkAction::Connect => LinkEvent::Connected(false),
+                        LinkAction::Data(4, p) if p == [2, 5, 2] => LinkEvent::Data(4, vec![3, 23, 0]),
                         LinkAction::Data(4, p) => {
                             assert_eq!(p, [0x0a, 3, 0]);
                             LinkEvent::Data(4, vec![0x0b, 42])
